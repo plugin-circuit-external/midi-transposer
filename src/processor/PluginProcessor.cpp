@@ -1,9 +1,15 @@
 #include "PluginProcessor.h"
+#if !MIDITRANSPOSER_HEADLESS
 #include "gui/PluginEditor.h"
+#endif
 
 //==============================================================================
 MidiTransposerAudioProcessor::MidiTransposerAudioProcessor()
+#if MIDITRANSPOSER_HEADLESS
+    : juce::AudioProcessor (juce::AudioProcessor::BusesProperties()), // some hosts want an audio input, but nothing reads it
+#else
     : juce::AudioProcessor (juce::AudioProcessor::BusesProperties().withInput("Input", juce::AudioChannelSet::mono(), true)),
+#endif
       presetManager(*this)
 { 
     // Add the parameters and listeners from the midi processor.
@@ -30,6 +36,7 @@ void MidiTransposerAudioProcessor::changeProgramName (int, const juce::String&) 
 
 //==============================================================================
 void MidiTransposerAudioProcessor::releaseResources() {}
+void MidiTransposerAudioProcessor::reset() { midiProcessor.reset(); }
 bool MidiTransposerAudioProcessor::isBusesLayoutSupported (const juce::AudioProcessor::BusesLayout&) const { return true; }
 
 void MidiTransposerAudioProcessor::prepareToPlay (double sampleRate, int)
@@ -49,7 +56,11 @@ bool MidiTransposerAudioProcessor::hasEditor() const { return true; }
 
 juce::AudioProcessorEditor* MidiTransposerAudioProcessor::createEditor()
 {
+#if MIDITRANSPOSER_HEADLESS
+    return nullptr;
+#else
     return new MidiTransposerAudioProcessorEditor(*this);
+#endif
 }
 
 //==============================================================================
@@ -78,9 +89,11 @@ void MidiTransposerAudioProcessor::setStateInformation (const void* data, int si
         auto params = xml->getChildByName("params");
         if (params != nullptr) {
             for (auto& param: getParameters()) {
-                param->setValueNotifyingHost(
-                        static_cast<float>(params->getDoubleAttribute(Params::ParamHelper::getParamID(param),
-                                                                      param->getValue())));
+                const auto value = static_cast<float>(params->getDoubleAttribute(Params::ParamHelper::getParamID(param),
+                                                                                 param->getValue()));
+                if (std::isfinite(value)) {
+                    param->setValueNotifyingHost(value);
+                }
             }
         }
 

@@ -22,9 +22,26 @@ namespace PresetBrowser {
         }
     }
 
+    juce::String PresetManager::getLegalName(const juce::String& inName)
+    {
+        // The name becomes a file name, so leave out what a file name can't have.
+        return inName.removeCharacters("\\/:*?\"<>|\r\n\t").substring(0, 200).trimCharactersAtStart(" ~.").trimEnd();
+    }
+
+    juce::String PresetManager::getUnusedName(const juce::String& inPresetName) const
+    {
+        const auto name = getLegalName(inPresetName);
+        if (name.isEmpty()) {
+            return name;
+        }
+        const auto file = presetsPath.getChildFile(name + "." + kPresetsExtension);
+        return file.getNonexistentSibling().getFileNameWithoutExtension();
+    }
+
     bool PresetManager::savePreset(const juce::String& inPresetName)
     {
-        if (inPresetName.isEmpty() || inPresetName == kInitPreset) {
+        const auto presetName = getLegalName(inPresetName);
+        if (presetName.isEmpty() || presetName == kInitPreset) {
             return false;
         }
         juce::XmlElement xml("preset");
@@ -35,13 +52,13 @@ namespace PresetBrowser {
         }
 
         xml.addChildElement(xml_params);
-        const auto preset_file = presetsPath.getChildFile(inPresetName + "." + kPresetsExtension);
+        const auto preset_file = presetsPath.getChildFile(presetName + "." + kPresetsExtension);
         if (!xml.writeTo(preset_file)) {
             DBG("Could not create preset file: " + preset_file.getFullPathName());
             jassertfalse;
             return false;
         }
-        currentPreset = inPresetName;
+        currentPreset = presetName;
         return true;
     }
 
@@ -63,7 +80,10 @@ namespace PresetBrowser {
             auto params = xml->getChildByName("params");
             if (params != nullptr) {
                 for (auto& param : processor.getParameters()) {
-                    param->setValueNotifyingHost(static_cast<float>(params->getDoubleAttribute(Params::ParamHelper::getParamID(param), param->getValue())));
+                    const auto value = static_cast<float>(params->getDoubleAttribute(Params::ParamHelper::getParamID(param), param->getValue()));
+                    if (std::isfinite(value)) {
+                        param->setValueNotifyingHost(value);
+                    }
                 }
                 currentPreset = inPresetName;
             }

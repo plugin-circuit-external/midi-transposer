@@ -1,0 +1,38 @@
+version = "0.6"
+title = "Midi Transposer"
+description = "Maps a chord to each note of the octave, with an arpeggiator"
+authors = ["Stéphane Albanese"]
+license = "MIT"
+
+[upstream]
+repository = "https://github.com/stfufane/Midi-Transposer"
+commit = "a6f56c0b5cccbdf3bf40ac2e383becd9ee1e44e4"
+changes = "Built for WebAssembly, with the editor as a separate web module. Notes no longer hang when the arpeggiator is switched on or the host resets, and the synced arpeggiator follows a song that loops."
+
+[[component]]
+name = "JSON for Modern C++"
+license = "MIT"
+url = "https://github.com/nlohmann/json"
+revision = "v3.11.3"
+paths = ["wclap/shim/nlohmann"]
+notice = ["wclap/licenses/json-MIT.txt"]
+
+[[component]]
+name = "Iosevka"
+kind = "font"
+license = "OFL-1.1"
+url = "https://github.com/be5invis/Iosevka"
+revision = "1.7.1"
+copyright = ["Copyright (c) 2015-2016 Belleve Invis"]
+paths = ["data/fonts/iosevka-regular.ttf"]
+notice = ["kit:licenses/fonts/OFL-1.1.txt"]
+
+[[component]]
+name = "Scarlab Icons (Solid Oval Interface)"
+kind = "artwork"
+license = "MIT"
+url = "https://github.com/la-moore/scarlab-icons"
+copyright = ["Alex Moore"]
+note = "the buttons of the presets, from https://www.svgrepo.com/collection/scarlab-solid-oval-interface-icons/, colours changed"
+paths = ["data/img"]
+notice = ["kit:licenses/MIT.txt"]

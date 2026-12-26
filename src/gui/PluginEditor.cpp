@@ -13,8 +13,9 @@ MidiTransposerAudioProcessorEditor::MidiTransposerAudioProcessorEditor(MidiTrans
     const auto& uiSettings = p.getUISettings();
 
     // Restore the last size if it exists.
-    if (uiSettings.width != 0) {
-        setSize(uiSettings.width, uiSettings.height);
+    if (uiSettings.width > 0) {
+        const auto width = juce::jlimit(kWindowWidth, static_cast<int>(kWindowWidth * kMaxResize), uiSettings.width);
+        setSize(width, juce::roundToInt(width / kWindowRatio));
     } else {
         setSize(kWindowWidth, kWindowHeight);
     }

@@ -15,7 +15,7 @@ struct UISettings
         if (xml != nullptr) {
             width = xml->getIntAttribute("width");
             height = xml->getIntAttribute("height");
-            lastNoteIndex = xml->getIntAttribute("lastNoteIndex");
+            lastNoteIndex = juce::jlimit(-1, 11, xml->getIntAttribute("lastNoteIndex"));
             presetName = xml->getStringAttribute("presetName");
         }
     }

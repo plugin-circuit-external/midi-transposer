@@ -5,19 +5,37 @@
 /*================================================================ */
 void MidiProcessor::prepareToPlay(const double rate)
 {
-    arp.reset();
+    reset();
     arp.sampleRate = static_cast<float> (rate);
+
+    // The audio thread should not have to allocate.
+    processedMidi.ensureSize(32768);
+    currentInputNotesOn.reserve(512);
+    currentOutputNotesOn.reserve(64);
+    updatedOutputNotes.reserve(64);
 }
 
 void MidiProcessor::process(juce::MidiBuffer& midiMessages, const int numSamples, const juce::AudioPlayHead* playHead)
 {
     processedMidi.clear();
 
+    // Read once, the parameters can change during the block.
+    const auto inputChannel = midiParams.inputChannel->get();
+    const auto wasActivated = std::exchange(arpActivated, arpeggiatorParams.activated->get());
+
+    // The note offs of a channel that is not listened to anymore would be missed.
+    const auto channelChanged = std::exchange(lastInputChannel, inputChannel) != inputChannel;
+    if (endAllNotes.exchange(false) || channelChanged) {
+        releaseAll(0);
+    } else if (arpActivated && !wasActivated) {
+        // The arpeggiator only ends its own notes, so end the chord that is held.
+        stopSoundingNotes(0);
+    }
+
     /**
      * This will filter notes on/off and keep other messages.
      * In arpeggiator mode it will just calculate the chord notes to play
      */
-    const auto inputChannel = midiParams.inputChannel->get();
     for (const auto& metadata: midiMessages) {
         const auto& m = metadata.getMessage();
         // Only notes on and off from input channel are processed, the rest is passed through.
@@ -25,6 +43,9 @@ void MidiProcessor::process(juce::MidiBuffer& midiMessages, const int numSamples
             if (m.isNoteOnOrOff()) {
                 mapNote(m, metadata.samplePosition);
             } else {
+                if (m.isAllNotesOff() || m.isAllSoundOff()) {
+                    releaseAll(metadata.samplePosition);
+                }
                 processedMidi.addEvent(m, metadata.samplePosition);
             }
         }
@@ -33,10 +54,12 @@ void MidiProcessor::process(juce::MidiBuffer& midiMessages, const int numSamples
     /**
      * If arpeggiator is activated, we need to calculate which note will be sent at which time.
      */
-    if (arpeggiatorParams.activated->get()) {
+    if (arpActivated) {
         processArpeggiator(numSamples, playHead);
     }
 
+    trackSoundingNotes(processedMidi);
+    displayedNote = lastNoteOn.note;
     midiMessages.swapWith(processedMidi);
 }
 
@@ -94,8 +117,7 @@ void MidiProcessor::mapNote(const juce::MidiMessage& m, const int samplePosition
 void MidiProcessor::playMappedNotes(const NoteState& noteState, const int samplePosition)
 {
     // First recalculate the output notes vector.
-    auto mappedNotes = getMappedNotes(noteState);
-    currentOutputNotesOn.swap(mappedNotes);
+    getMappedNotes(noteState, currentOutputNotesOn);
     playCurrentNotes(samplePosition);
     lastNoteOn = noteState;
     arp.currentIndex = 0;
@@ -104,7 +126,7 @@ void MidiProcessor::playMappedNotes(const NoteState& noteState, const int sample
 void MidiProcessor::playCurrentNotes(const int samplePosition)
 {
     // Nothing to do here if arpeggiator is on, it has its own loop to play the notes.
-    if (arpeggiatorParams.activated->get()) {
+    if (arpActivated) {
         return;
     }
 
@@ -118,7 +140,7 @@ void MidiProcessor::playCurrentNotes(const int samplePosition)
 
 void MidiProcessor::stopCurrentNotes(const juce::uint8 velocity, const int samplePosition)
 {
-    if (arpeggiatorParams.activated->get()) { return; }
+    if (arpActivated) { return; }
 
     for (const auto& noteState: currentOutputNotesOn) {
         processedMidi.addEvent(juce::MidiMessage::noteOff(noteState.channel, noteState.note, velocity), samplePosition);
@@ -133,9 +155,42 @@ void MidiProcessor::removeHeldNote(const int note)
                   });
 }
 
-std::vector<MidiProcessor::NoteState> MidiProcessor::getMappedNotes(const NoteState& noteState) const
+void MidiProcessor::stopSoundingNotes(const int samplePosition)
 {
-    std::vector<NoteState> mappedNotes;
+    trackSoundingNotes(processedMidi);
+    for (size_t channel = 0; channel < soundingNotes.size(); channel++) {
+        for (size_t note = 0; note < soundingNotes[channel].size(); note++) {
+            if (soundingNotes[channel][note]) {
+                processedMidi.addEvent(juce::MidiMessage::noteOff(static_cast<int>(channel) + 1, static_cast<int>(note)),
+                                       samplePosition);
+            }
+        }
+    }
+    arp.currentNote.reset();
+}
+
+void MidiProcessor::releaseAll(const int samplePosition)
+{
+    stopSoundingNotes(samplePosition);
+    currentInputNotesOn.clear();
+    currentOutputNotesOn.clear();
+    lastNoteOn.reset();
+    arp.reset();
+}
+
+void MidiProcessor::trackSoundingNotes(const juce::MidiBuffer& midi)
+{
+    for (const auto metadata: midi) {
+        const auto status = metadata.data[0] & 0xf0;
+        if (metadata.numBytes == 3 && (status == 0x90 || status == 0x80)) {
+            soundingNotes[metadata.data[0] & 0x0f][metadata.data[1] & 0x7f] = status == 0x90 && metadata.data[2] != 0;
+        }
+    }
+}
+
+void MidiProcessor::getMappedNotes(const NoteState& noteState, std::vector<NoteState>& mappedNotes) const
+{
+    mappedNotes.clear();
     const int baseNote = noteState.note % 12;
     const auto octaveTranspose = midiParams.octaveTranspose->get();
 
@@ -145,11 +200,12 @@ std::vector<MidiProcessor::NoteState> MidiProcessor::getMappedNotes(const NoteSt
     }
 
     // Then add all the notes from the mapping vector at the transposed height.
-    for (const auto noteMapping: notesMapping[static_cast<size_t>(baseNote)]) {
-        mappedNotes.push_back({noteState.note + noteMapping + octaveTranspose * 12, noteState.channel, noteState.velocity});
+    const auto mapping = notesMapping[static_cast<size_t>(baseNote)].load();
+    for (int semitones = kLowestMapping; semitones <= kHighestMapping; semitones++) {
+        if ((mapping >> (semitones - kLowestMapping)) & 1) {
+            mappedNotes.push_back({noteState.note + semitones + octaveTranspose * 12, noteState.channel, noteState.velocity});
+        }
     }
-
-    return mappedNotes;
 }
 
 /*================================================================ */
@@ -157,28 +213,29 @@ std::vector<MidiProcessor::NoteState> MidiProcessor::getMappedNotes(const NoteSt
 /*================================================================ */
 void MidiProcessor::processArpeggiator(const int numSamples, const juce::AudioPlayHead* playHead)
 {
-    juce::Optional<juce::AudioPlayHead::PositionInfo> positionInfo;
+    juce::AudioPlayHead::PositionInfo positionInfo;
     if (playHead != nullptr) {
-        positionInfo = playHead->getPosition();
+        positionInfo = playHead->getPosition().orFallback(juce::AudioPlayHead::PositionInfo {});
     }
 
     // Update the arpeggiated notes if there's been an update in NoteParam listener
     // and the updated mapping is the currently played note.
     if (arp.noteUpdated > -1 && lastNoteOn.note % 12 == arp.noteUpdated) {
-        auto mappedNotes = getMappedNotes(lastNoteOn);
-        if (mappedNotes.size() < currentOutputNotesOn.size()) {
-            arp.currentIndex = juce::jmin(arp.currentIndex, static_cast<int>(mappedNotes.size()) - 1);
-        }
-        currentOutputNotesOn.swap(mappedNotes);
         arp.noteUpdated = -1;
+        getMappedNotes(lastNoteOn, updatedOutputNotes);
+        if (updatedOutputNotes.size() < currentOutputNotesOn.size()) {
+            arp.currentIndex = juce::jmin(arp.currentIndex, static_cast<int>(updatedOutputNotes.size()) - 1);
+        }
+        currentOutputNotesOn.swap(updatedOutputNotes);
     }
 
     // The synced arpeggiator is used only in a DAW context currently playing.
     // The note duration will still use the current BPM to be calculated anyway.
-    if (arpeggiatorParams.synced->get() && positionInfo.hasValue() && positionInfo->getIsPlaying()) {
-        arpeggiateSync(numSamples, *positionInfo);
+    if (arpeggiatorParams.synced->get() && positionInfo.getIsPlaying()
+        && positionInfo.getPpqPosition().hasValue() && positionInfo.getBpm().orFallback(60.) > 0.) {
+        arpeggiateSync(numSamples, positionInfo);
     } else {
-        arpeggiate(numSamples, *positionInfo);
+        arpeggiate(numSamples, positionInfo);
     }
 }
 
@@ -230,6 +287,12 @@ void MidiProcessor::arpeggiateSync(const int numSamples, const juce::AudioPlayHe
     auto samplesPerBeat = arp.sampleRate / (positionInfo.getBpm().orFallback(60.) / 60.);
     int offset { 0 };
 
+    // The host jumped back, to the start of a loop for example: find the next position from there.
+    if (*beatPosition < arp.lastBeatPosition) {
+        arp.nextBeatPosition = 0.;
+    }
+    arp.lastBeatPosition = *beatPosition;
+
     while (offset < numSamples) {
         // Reset the position calculation if the division has changed.
         const auto lastDivision = Notes::divisions[static_cast<size_t>(arpeggiatorParams.syncRate->get())].division;
@@ -253,8 +316,13 @@ void MidiProcessor::arpeggiateSync(const int numSamples, const juce::AudioPlayHe
             }
         }
 
+        // The host jumped ahead: leave out what lies in between.
+        if (arp.nextBeatPosition + arp.division <= *beatPosition) {
+            arp.nextBeatPosition += std::ceil((*beatPosition - arp.nextBeatPosition) / arp.division) * arp.division;
+        }
+
         // The next "snapping" time division occurs in this block! We need to calculate the offset here and play the note.
-        offset = static_cast<int> ((arp.nextBeatPosition - *beatPosition) * samplesPerBeat);
+        offset = juce::jmax(0, static_cast<int> ((arp.nextBeatPosition - *beatPosition) * samplesPerBeat));
         if (offset < numSamples) {
             playArpeggiatorNote(offset);
             arp.nextBeatPosition += arp.division;
@@ -311,23 +379,26 @@ void MidiProcessor::initParameters()
 // This method is called by the lambda associated to every noteParam when one of the note parameters is updated.
 void MidiProcessor::updateNoteMapping(const Params::NoteParam& inNoteParam)
 {
-    std::set<int> new_mapping;
+    std::uint64_t new_mapping = 0;
+    const auto insert = [&new_mapping](const int semitones) {
+        new_mapping |= std::uint64_t { 1 } << (semitones - kLowestMapping);
+    };
     // There's a slider on each note defining a new interval to add.
     if (inNoteParam.mapNote->get()) {
         auto transpose = inNoteParam.transpose->get();
         // Add the transposed value first, it's the root note.
-        new_mapping.insert(transpose);
+        insert(transpose);
 
         // Then add the selected intervals.
         for (const auto& interval_param : inNoteParam.intervals) {
-            new_mapping.insert(transpose + interval_param->interval->get());
+            insert(transpose + interval_param->interval->get());
         }
     } else {
-        new_mapping.insert(0);
+        insert(0);
     }
 
     // Finally, replace the old mapping.
-    notesMapping[static_cast<size_t>(inNoteParam.noteIndex)].swap(new_mapping);
+    notesMapping[static_cast<size_t>(inNoteParam.noteIndex)] = new_mapping;
 
     // Notify arpeggiator that there's been an update on this note.
     arp.noteUpdated = inNoteParam.noteIndex;

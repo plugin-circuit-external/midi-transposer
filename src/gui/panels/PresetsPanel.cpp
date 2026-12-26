@@ -105,6 +105,9 @@ void PresetsPanel::buttonClicked(juce::Button* button)
 
 void PresetsPanel::loadPreset(const int offset)
 {
+    if (presetListComboBox.getNumItems() == 0) {
+        return;
+    }
     auto new_index = presetListComboBox.getSelectedItemIndex() + offset;
     // Make the index loop around.
     new_index = new_index < 0 ? presetListComboBox.getNumItems() - 1 : new_index % presetListComboBox.getNumItems();
@@ -152,7 +155,7 @@ void PresetsPanel::validatePresetSave(const int result)
 
     const auto preset_name = presetNameChooser->getTextEditorContents("preset");
     //TODO: Some input validation.
-    if (presetManager.savePreset(preset_name)) {
+    if (presetManager.savePreset(presetManager.getUnusedName(preset_name))) {
         updatePresetsList();
     }
 }

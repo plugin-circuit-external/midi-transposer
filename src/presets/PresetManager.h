@@ -18,6 +18,13 @@ namespace PresetBrowser {
         bool savePreset(const juce::String& inPresetName);
 
         /**
+         * @brief Finds a name that doesn't replace another preset
+         * @param inPresetName The wanted name
+         * @return The same name, with a number if there is such a preset already
+         */
+        [[nodiscard]] juce::String getUnusedName(const juce::String& inPresetName) const;
+
+        /**
          * @brief Loads an XML file and gets the param values to reset the audio processor.
          * @param inPresetName The name of the XML file to load.
          */
@@ -46,6 +53,8 @@ namespace PresetBrowser {
 
     private:
         juce::AudioProcessor& processor;
+
+        static juce::String getLegalName(const juce::String& inName);
 
         /**
          * @brief The root folder of the presets
