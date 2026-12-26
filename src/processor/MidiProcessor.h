@@ -49,6 +49,7 @@ private:
         juce::uint8 velocity { 0 };
 
         void reset() { note = -1; }
+        [[nodiscard]] bool isPlayable() const { return note >= 0 && note < 128; }
     };
     NoteState lastNoteOn;
     std::atomic<int> displayedNote { -1 };
@@ -63,6 +64,7 @@ private:
         int       time { 0 };
         double    division { 0. };
         double    nextBeatPosition { 0. };
+        bool      nextBeatKnown { false }; // 0 is a position like any other, and there are positions below it
         double    lastBeatPosition { 0. };
         int       currentIndex { 0 };
         std::atomic<int> noteUpdated { -1 };
@@ -75,6 +77,7 @@ private:
             noteUpdated      = -1;
             division         = 0.;
             nextBeatPosition = 0.;
+            nextBeatKnown    = false;
             lastBeatPosition = 0.;
             currentNote.reset();
         }
@@ -94,6 +97,7 @@ private:
     void getMappedNotes(const NoteState& noteState, std::vector<NoteState>& mappedNotes) const;
     void playCurrentNotes(int samplePosition);
     void stopCurrentNotes(juce::uint8 velocity, int samplePosition);
+    [[nodiscard]] bool sameKeySoundsDifferent(const NoteState& noteState);
     void removeHeldNote(int note);
     void stopSoundingNotes(int samplePosition);
     void releaseAll(int samplePosition);

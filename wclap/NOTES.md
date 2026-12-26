@@ -21,12 +21,16 @@ In the engine (`src/processor`):
 - Notes that sound are ended after a reset or a restart by the host, when the arpeggiator is switched on while a chord is held,
   when the input channel changes, and by "all notes off". They kept sounding.
 - The synced arpeggiator goes on at once when the song jumps back, as in a loop. It waited for the old position.
+- It plays a step that lies exactly where the song starts or jumps to, so a loop has its downbeat.
+- Positions below 0 (count-in) work. A step exactly at 0 stopped the audio for good.
+- The same key pressed again without a release ends the first chord if the mapping or the channel is another by then.
+- Notes outside 0 to 127 are rests in the arpeggiator, as in chords. They wrapped around, and some never ended.
 - After a jump ahead it leaves out the steps in between. It sent them all at once, at times before the block.
-- Without a position or tempo from the host it runs freely.
+- Without a usable position or tempo from the host it runs freely.
 - The mapping of the notes is a bit set instead of a `std::set` that two threads used, and the audio thread doesn't allocate.
 
 In the editor: preset names lose characters a file name can't have, "Copy" never replaces another preset, and sizes from a
-damaged state are limited.
+damaged state are limited. A state that loads while a preset is being named closes the dialog.
 
 `createEditor()` returns nothing with `MIDITRANSPOSER_HEADLESS`: `module.wasm` plays and has no editor, `ui.wasm` holds a second
 processor that is only edited and shown. The mono audio input is left out, the original never reads it.

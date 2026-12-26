@@ -1,5 +1,8 @@
 #include "MidiProcessor.h"
 
+#include <algorithm>
+#include <cmath>
+
 /*================================================================ */
 // PROCESS
 /*================================================================ */
@@ -81,8 +84,9 @@ void MidiProcessor::mapNote(const juce::MidiMessage& m, const int samplePosition
         // Add the note to the vector of current notes played.
         currentInputNotesOn.push_back(noteState);
 
-        // If the note changed, turn off the previous notes before adding the new ones.
-        if (noteState.note != lastNoteOn.note && lastNoteOn.note > -1) {
+        // If the note changed, turn off the previous notes before adding the new ones. The same note can come again without
+        // a note off, on another channel or with another mapping.
+        if (lastNoteOn.note > -1 && (noteState.note != lastNoteOn.note || sameKeySoundsDifferent(noteState))) {
             stopCurrentNotes(noteState.velocity, samplePosition);
         }
 
@@ -131,7 +135,7 @@ void MidiProcessor::playCurrentNotes(const int samplePosition)
     }
 
     for (const auto noteState: currentOutputNotesOn) {
-        if (noteState.note >= 0 && noteState.note < 128) {
+        if (noteState.isPlayable()) {
             processedMidi.addEvent(juce::MidiMessage::noteOn(noteState.channel, noteState.note, noteState.velocity),
                                    samplePosition);
         }
@@ -143,8 +147,17 @@ void MidiProcessor::stopCurrentNotes(const juce::uint8 velocity, const int sampl
     if (arpActivated) { return; }
 
     for (const auto& noteState: currentOutputNotesOn) {
-        processedMidi.addEvent(juce::MidiMessage::noteOff(noteState.channel, noteState.note, velocity), samplePosition);
+        if (noteState.isPlayable()) {
+            processedMidi.addEvent(juce::MidiMessage::noteOff(noteState.channel, noteState.note, velocity), samplePosition);
+        }
     }
+}
+
+bool MidiProcessor::sameKeySoundsDifferent(const NoteState& noteState)
+{
+    getMappedNotes(noteState, updatedOutputNotes);
+    return !std::equal(updatedOutputNotes.begin(), updatedOutputNotes.end(), currentOutputNotesOn.begin(), currentOutputNotesOn.end(),
+                       [](const auto& a, const auto& b) { return a.note == b.note && a.channel == b.channel; });
 }
 
 void MidiProcessor::removeHeldNote(const int note)
@@ -232,7 +245,8 @@ void MidiProcessor::processArpeggiator(const int numSamples, const juce::AudioPl
     // The synced arpeggiator is used only in a DAW context currently playing.
     // The note duration will still use the current BPM to be calculated anyway.
     if (arpeggiatorParams.synced->get() && positionInfo.getIsPlaying()
-        && positionInfo.getPpqPosition().hasValue() && positionInfo.getBpm().orFallback(60.) > 0.) {
+        && std::abs(positionInfo.getPpqPosition().orFallback(1e9)) < 1e9 // steps get lost in larger numbers
+        && positionInfo.getBpm().orFallback(60.) > 0. && positionInfo.getBpm().orFallback(60.) < 1e5) {
         arpeggiateSync(numSamples, positionInfo);
     } else {
         arpeggiate(numSamples, positionInfo);
@@ -241,11 +255,11 @@ void MidiProcessor::processArpeggiator(const int numSamples, const juce::AudioPl
 
 int MidiProcessor::getArpeggiatorNoteDuration(const juce::AudioPlayHead::PositionInfo& positionInfo)
 {
-    if (arpeggiatorParams.synced->get() && positionInfo.getBpm().hasValue() && positionInfo.getBpm() != 0.) {
+    if (arpeggiatorParams.synced->get() && positionInfo.getBpm().orFallback(0.) > 0.) {
         arp.division = Notes::divisions[static_cast<size_t>(arpeggiatorParams.syncRate->get())].division;
         auto bpm = positionInfo.getBpm().orFallback(60.);
         auto samplesPerBeat = arp.sampleRate / (bpm / 60.);
-        return static_cast<int> (std::ceil(samplesPerBeat * arp.division));
+        return static_cast<int> (juce::jlimit(1., 1e9, std::ceil(samplesPerBeat * arp.division)));
     }
     return static_cast<int> (std::ceil(arp.sampleRate * .1 * (.1 + (5. - 5. * arpeggiatorParams.rate->get()))));
 }
@@ -289,7 +303,7 @@ void MidiProcessor::arpeggiateSync(const int numSamples, const juce::AudioPlayHe
 
     // The host jumped back, to the start of a loop for example: find the next position from there.
     if (*beatPosition < arp.lastBeatPosition) {
-        arp.nextBeatPosition = 0.;
+        arp.nextBeatKnown = false;
     }
     arp.lastBeatPosition = *beatPosition;
 
@@ -299,17 +313,18 @@ void MidiProcessor::arpeggiateSync(const int numSamples, const juce::AudioPlayHe
         if (!juce::exactlyEqual(arp.division, lastDivision)) {
             // Update the current division from parameter
             arp.division = lastDivision;
-            arp.nextBeatPosition = 0.;
+            arp.nextBeatKnown = false;
         }
 
         // We need to get the current quarter note and see what's the next candidate position to snap to the current time division.
-        if (arp.nextBeatPosition == 0.) {
-            int nb_divisions = 1;
-            while (arp.nextBeatPosition == 0.) {
+        if (!arp.nextBeatKnown) {
+            int nb_divisions = 0; // the song can be exactly on a step
+            while (!arp.nextBeatKnown) {
                 // For divisions greater than 1.0, we just snap to the next quarter note.
                 const auto nextDivision = std::floor(*beatPosition) + (nb_divisions * std::min(1., arp.division));
                 if (nextDivision >= *beatPosition) {
                     arp.nextBeatPosition = nextDivision;
+                    arp.nextBeatKnown = true;
                 }
 
                 nb_divisions++;
@@ -321,8 +336,9 @@ void MidiProcessor::arpeggiateSync(const int numSamples, const juce::AudioPlayHe
             arp.nextBeatPosition += std::ceil((*beatPosition - arp.nextBeatPosition) / arp.division) * arp.division;
         }
 
+        // (The fraction makes up for rounding: a step exactly at the end of the block belongs to the next one.)
         // The next "snapping" time division occurs in this block! We need to calculate the offset here and play the note.
-        offset = juce::jmax(0, static_cast<int> ((arp.nextBeatPosition - *beatPosition) * samplesPerBeat));
+        offset = juce::jmax(0, static_cast<int> ((arp.nextBeatPosition - *beatPosition) * samplesPerBeat + 1e-3));
         if (offset < numSamples) {
             playArpeggiatorNote(offset);
             arp.nextBeatPosition += arp.division;
@@ -339,9 +355,13 @@ void MidiProcessor::playArpeggiatorNote(const int offset)
 
     if (!currentOutputNotesOn.empty()) {
         arp.currentNote = currentOutputNotesOn[static_cast<size_t>(arp.currentIndex)];
-        processedMidi.addEvent(
-                juce::MidiMessage::noteOn(arp.currentNote.channel, arp.currentNote.note, arp.currentNote.velocity),
-                offset);
+        if (arp.currentNote.isPlayable()) {
+            processedMidi.addEvent(
+                    juce::MidiMessage::noteOn(arp.currentNote.channel, arp.currentNote.note, arp.currentNote.velocity),
+                    offset);
+        } else {
+            arp.currentNote.reset(); // a rest, chords leave such notes out as well
+        }
         arp.currentIndex = (arp.currentIndex + 1) % static_cast<int>(currentOutputNotesOn.size());
     }
 }

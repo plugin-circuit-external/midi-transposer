@@ -12,10 +12,13 @@ struct PresetNameDialogChosen
 {
     void operator()(const int result) const noexcept
     {
-        panel.validatePresetSave(result);
+        // A state that loads while the dialog is open replaces the panel.
+        if (panel != nullptr) {
+            panel->validatePresetSave(result);
+        }
     }
 
-    PresetsPanel& panel;
+    juce::Component::SafePointer<PresetsPanel> panel;
 };
 
 PresetsPanel::PresetsPanel(PresetBrowser::PresetManager& pm)
@@ -125,7 +128,7 @@ void PresetsPanel::savePreset()
         presetNameChooser->addButton("OK", 1, juce::KeyPress(juce::KeyPress::returnKey, 0, 0));
         presetNameChooser->addButton("Cancel", 0, juce::KeyPress(juce::KeyPress::escapeKey, 0, 0));
 
-        presetNameChooser->enterModalState(true, juce::ModalCallbackFunction::create(PresetNameDialogChosen{*this}));
+        presetNameChooser->enterModalState(true, juce::ModalCallbackFunction::create(PresetNameDialogChosen{this}));
 }
 
 void PresetsPanel::comboBoxChanged(juce::ComboBox* comboBoxThatHasChanged)
